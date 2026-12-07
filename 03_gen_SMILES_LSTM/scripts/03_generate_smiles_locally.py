@@ -7,7 +7,7 @@ import torch
 import numpy as np
 
 from smiles_lstm.model.smiles_lstm import SmilesLSTM
-from smiles_lstm.utils.misc import suppress_warnings, draw_smiles, save_smiles, get_device
+from smiles_lstm.utils.misc import suppress_warnings, draw_smiles, save_smiles
 
 # suppress minor warnings
 suppress_warnings()
@@ -57,7 +57,8 @@ if __name__ == '__main__':
     smiles_lstm = SmilesLSTM.load_from_file(str(model_path), sampling_mode=True)
     
     print(f"Loaded model from: {model_path}")
-    print(f"Using device: {get_device()}")
+    # report the device the weights are actually on, not just the best available one
+    print(f"Using device: {smiles_lstm.device}")
     
     # Create output directory
     output_dir = Path(args.output_dir)

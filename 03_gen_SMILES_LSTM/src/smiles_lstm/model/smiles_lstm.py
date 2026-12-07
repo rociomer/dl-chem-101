@@ -77,7 +77,10 @@ class RNN(torch.nn.Module):
         """
         batch_size, seq_size = input_vector.size()
 
-        _device = get_device()
+        # take the device from the network's own weights, so that the hidden state
+        # always lands where the parameters are (and not merely where a GPU happens
+        # to be available)
+        _device = next(self.parameters()).device
         if hidden_state is None:
             size = (self._num_layers, batch_size, self._layer_size)
             if self._cell_type == "gru":
@@ -130,32 +133,51 @@ class SmilesLSTM():
         self.vocabulary          = vocabulary
         self.tokenizer           = tokenizer
         self.max_sequence_length = max_sequence_length
-        self._device             = get_device()
 
         if not isinstance(network_params, dict):
             network_params = {}
 
         self.network = RNN(len(self.vocabulary), **network_params)
-        if self._device == "cuda":
-            self.network.cuda()
+        self.network.to(get_device())
 
         self._nll_loss = torch.nn.NLLLoss(reduction="none")
 
+    @property
+    def device(self) -> torch.device:
+        """
+        Returns the device the network's weights currently live on. Always read
+        the device from here rather than from `get_device()`, so that any tensor
+        created for the model is placed on the same device as its weights.
+        """
+        return next(self.network.parameters()).device
+
     @classmethod
-    def load_from_file(cls, file_path : str, sampling_mode : bool=False):
+    def load_from_file(cls, file_path : str, sampling_mode : bool=False,
+                       device : Union[str, torch.device, None]=None):
         """
         Loads a model from a single file.
 
         Params:
         ------
-            file_path (str) : Input file path.
+            file_path (str)                    : Input file path.
+            sampling_mode (bool)               : If True, puts the network into
+                                                 evaluation mode.
+            device (str, torch.device or None) : Device onto which to load the
+                                                 model. If None, the best
+                                                 available device is used.
 
         Returns:
         -------
             SmilesLSTM : New instance of the RNN, or an exception if it was not
                          possible to load it.
         """
-        model = torch.load(file_path, weights_only=False)
+        if device is None:
+            device = get_device()
+        # `map_location` moves the weights onto the requested device as they are
+        # read, so a model saved on a GPU can be loaded on a CPU-only machine
+        # (and vice versa)
+        model = torch.load(file_path, map_location=device, weights_only=False)
+        model.network.to(device)
         if sampling_mode:
             model.network.eval()
 
@@ -187,7 +209,7 @@ class SmilesLSTM():
         tokens    = [self.tokenizer.tokenize(smile) for smile in smiles]
         encoded   = [self.vocabulary.encode(token) for token in tokens]
         sequences = [
-            torch.tensor(encode, dtype=torch.long, device=self._device) for encode in encoded
+            torch.tensor(encode, dtype=torch.long, device=self.device) for encode in encoded
         ]
 
         def collate_fn(encoded_seqs : torch.Tensor) -> torch.Tensor:
@@ -199,7 +221,7 @@ class SmilesLSTM():
             collated_arr = torch.zeros(len(encoded_seqs),
                                        max_length,
                                        dtype=torch.long,
-                                       device=self._device)  # padded with zeros
+                                       device=self.device)  # padded with zeros
             for i, seq in enumerate(encoded_seqs):
                 collated_arr[i, :seq.size(0)] = seq
             return collated_arr
@@ -220,8 +242,8 @@ class SmilesLSTM():
         -------
             torch.Tensor : Log likelihood for each sequence in the batch.
         """
-        if self._device == "cuda":
-            sequences = sequences.to("cuda")
+        # move the batch to wherever the weights are; a no-op if it is already there
+        sequences = sequences.to(self.device)
         logits, _ = self.network(sequences[:, :-1])  # all steps done at once
         log_probs = logits.log_softmax(dim=2)
         return self._nll_loss(log_probs.transpose(1, 2), sequences[:, 1:]).sum(dim=1)
@@ -298,18 +320,18 @@ class SmilesLSTM():
         """
         start_token = torch.zeros(batch_size,
                                   dtype=torch.long,
-                                  device=self._device)
+                                  device=self.device)
         start_token[:] = self.vocabulary["^"]
         input_vector = start_token
         sequences = [
             self.vocabulary["^"] * torch.ones([batch_size, 1],
                                               dtype=torch.long,
-                                              device=self._device)
+                                              device=self.device)
         ]
         # NOTE: The first token never gets added in the loop so
         # the sequences are initialized with a start token
         hidden_state = None
-        nlls = torch.zeros(batch_size, device=self._device)
+        nlls = torch.zeros(batch_size, device=self.device)
         for _ in range(self.max_sequence_length - 1):
             logits, hidden_state = self.network(input_vector.unsqueeze(1),
                                                 hidden_state)
